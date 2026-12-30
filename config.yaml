@@ -1,0 +1,145 @@
+project:
+  name: "nids-began"
+  device: "auto"  # "auto", "cuda", or "cpu"
+  seeds: [42, 123, 2023, 7, 99]
+  quick_seeds: [42]
+
+paths:
+  raw_dir: "data/raw"
+  processed_dir: "data/processed"
+  models_dir: "artifacts/models"
+  runs_dir: "artifacts/runs"
+  train_file: "data/raw/KDDTrain+.txt"
+  test_file: "data/raw/KDDTest+.txt"
+
+data:
+  dataset: "nsl-kdd"
+  expected_train_rows: 125973
+  expected_test_rows: 22544
+  val_size: 0.15
+  download_urls:
+    train:
+      - "https://raw.githubusercontent.com/defcom17/NSL_KDD/master/KDDTrain%2B.txt"
+      - "https://raw.githubusercontent.com/jmnwong/NSL-KDD-Dataset/master/KDDTrain%2B.txt"
+    test:
+      - "https://raw.githubusercontent.com/defcom17/NSL_KDD/master/KDDTest%2B.txt"
+      - "https://raw.githubusercontent.com/jmnwong/NSL-KDD-Dataset/master/KDDTest%2B.txt"
+
+preprocess:
+  enable_outlier_removal: true
+  map_su_attempted_2_to_0: true
+  mad_multiplier: 10.0
+  mad_consistency_constant: 1.4826
+  max_outlier_removal_fraction: 0.05
+  scaler_min: 0.0
+  scaler_max: 1.0
+  clip_to_scaler_range: true
+
+began:
+  latent_dim: 50
+  d_hidden: [80, 50, 80]
+  g_hidden: [80]
+  loss_type: "l1"  # "l1" (Berthelot et al.) or "mse"
+  gamma: 0.5
+  lambda_k: 0.001
+  lr: 0.0001
+  batch_size: 64
+  min_batch_size: 8
+  convergence_threshold: 0.058
+  max_epochs: 250
+  # Minimum optimizer update steps so tiny classes (e.g., U2R) are not undertrained.
+  min_steps_per_epoch: 20
+  min_total_steps: 2000
+  k_init: 0.0
+  multiclass_synthetic:
+    Probe: 10000
+    R2L: 10000
+    U2R: 10000
+  binary_synthetic:
+    Normal: 35000
+    Abnormal: 35000
+  collapse_std_ratio_warn: 0.15
+  collapse_unique_ratio_warn: 0.10
+
+autoencoder:
+  hidden: [80, 50, 80]
+  latent_dim: 50
+  lr: 0.001
+  batch_size: 256
+  max_epochs: 300
+  patience: 15
+  loss_type: "mse"
+
+classifiers:
+  lr: 0.001
+  batch_size: 256
+  max_epochs: 300
+  patience: 15
+  dnn:
+    hidden: [32, 16]
+    dropout: 0.0
+  cnn:
+    conv_channels: 32
+    kernel_size: 5
+    pool_size: 3
+    dense_dim: 16
+  lstm:
+    hidden_size: 64
+    num_layers: 2
+    dense_dim: 32
+    seq_len: 1
+  svm:
+    c: 1.0
+    max_iter: 5000
+    # Calibration is used ONLY for probabilities on the Detect page (not metrics).
+    calibration_cv: 3
+  dt:
+    criterion: "entropy"
+    random_state: 42
+  smote:
+    k_neighbors: 5
+
+quick_mode:
+  train_sample_size: 8000
+  val_sample_size: 2000
+  began_max_epochs: 10
+  began_min_steps_per_epoch: 5
+  began_min_total_steps: 50
+  began_multiclass_synthetic:
+    Probe: 500
+    R2L: 500
+    U2R: 500
+  began_binary_synthetic:
+    Normal: 1000
+    Abnormal: 1000
+  ae_max_epochs: 10
+  clf_max_epochs: 10
+  seeds: [42]
+
+# Reference figures reported by Park et al. (IEEE IoT Journal 10(3), 2023),
+# Tables IV (p. 2339) and V (p. 2340) — verified directly from NIDS.pdf.
+# Displayed in a separate reference column ONLY; never used for tuning or selection.
+# Note: Paper reports best of 100 runs evaluated on KDDTest+ (p. 2338).
+paper_reference:
+  binary_accuracy:
+    SVM: 72.1
+    DT: 81.5
+    DNN: 79.5
+    CNN: 80.5
+    LSTM: 82.0
+    DNN-AE: 85.5
+    CNN-AE: 86.4
+    G-LSTM: 85.5
+    G-DNN-AE: 89.8
+    G-CNN-AE: 90.3
+  multiclass_accuracy:
+    SVM: 75.4
+    DT: 80.5
+    DNN: 79.6
+    CNN: 80.1
+    LSTM: 82.6
+    DNN-AE: 88.3
+    CNN-AE: 88.5
+    G-LSTM: 87.3
+    G-DNN-AE: 92.7
+    G-CNN-AE: 93.2

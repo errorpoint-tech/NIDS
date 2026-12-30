@@ -1,0 +1,60 @@
+# Assumptions & Engineering Defaults
+
+`NIDS.pdf` (Park et al., IEEE IoT Journal 10(3), Feb 2023, pp. 2330–2345) has been read and cross-checked against this plan. Wherever the paper leaves a detail unspecified, ambiguous, or inconsistent, the defaults below are used and documented transparently.
+
+### Summary of Cross-Check Against `NIDS.pdf`
+- **Confirmed exact matches:** MAD `10 * 1.4826 * MAD` per class on numeric features before scaling (p. 2334); one-hot encoding & min-max `[0, 1]` (p. 2334); D `input-80-50-80-input` & G `50-80-input` with BatchNorm+ReLU (p. 2338); BEGAN `M = L(x) + |gamma*L(x) - L(G(z))|` threshold `0.058`, max `250` epochs (pp. 2335, 2338); synthetic counts `35,000` per binary class and `10,000` each for `Probe`/`R2L`/`U2R` (p. 2339); frozen encoder before DNN/CNN and no encoder for LSTM (pp. 2335–2336); DNN `32-16`, CNN two `Conv1d(32, k=5)` with `MaxPool(3)` after first & BatchNorm after each + FC `16`, LSTM two layers of `64` + FC `32` (p. 2338); classifiers max `300` epochs (p. 2338).
+- **Paper unspecified details (defaults logged below):** `gamma`, `lambda_k`, Adam `lr`, `batch_size`, exact BEGAN loss norm (L1 vs Eq. 3 L2), definition of AE "reconstruction accuracy > 0.97" (p. 2338), `su_attempted == 2` handling, latent distribution `p_z`, output activations (Sigmoid), train/val split.
+- **Paper methodology difference verified verbatim (p. 2338):** *"we independently trained each model 100 times and displayed the results for the model with the best detection rate in the test data set."* Our protocol instead uses 5 fixed seeds (mean ± std) and selects checkpoints on **validation loss only**.
+- **Paper early-stopping rule (p. 2338):** Stops classifiers when relative loss diff `< 1e-6` for `35` consecutive epochs (we use validation-loss early stopping with `patience=15`, max `300` epochs).
+- **Minor paper typos noted:** Table I (p. 2337) lists KDDTest+ total as `22,543` (`9710+7460+2421+2885+67=22,543`) whereas standard `KDDTest+` has `22,544` rows; p. 2336 prints `G-DNN_AE` twice instead of `G-CNN_AE`.
+- **Table IV / V reference numbers confirmed:** Binary Acc — DNN `79.5`, CNN-AE `86.4`, G-CNN-AE `90.3` (full table: SVM `72.1`, DT `81.5`, CNN `80.5`, LSTM `82.0`, DNN-AE `85.5`, G-LSTM `85.5`, G-DNN-AE `89.8`). Multiclass Acc — CNN-AE `88.5`, G-DNN-AE `92.7`, G-CNN-AE `93.2` (full table: SVM `75.4`, DT `80.5`, DNN `79.6`, CNN `80.1`, LSTM `82.6`, DNN-AE `88.3`, G-LSTM `87.3`).
+
+## Data & Split
+1. **Validation Split:** Stratified 15% hold-out from `KDDTrain+` for model/checkpoint selection and early stopping. `KDDTest+` is strictly reserved for final evaluation only.
+2. **Difficulty Column:** Column 43 (`difficulty_level`) in `KDDTrain+` / `KDDTest+` is dropped and never used as a feature.
+3. **Attack Mapping:** Strict mapping of all NSL-KDD fine-grained attack names to `{Normal, DoS, Probe, R2L, U2R}`; any unmapped label raises a `ValueError`.
+4. **Download Sources:** Fetches `KDDTrain+.txt` and `KDDTest+.txt` from public GitHub mirrors of NSL-KDD. If download fails, the loader stops and asks the user to place the raw files in `data/raw/` without generating fake data.
+
+## Preprocessing (Phase 1)
+5. **`su_attempted` Value `2` Mapping:** Raw NSL-KDD contains values `{0, 1, 2}` for `su_attempted` (which is documented as a binary feature). We map `2 -> 0` (controlled by `preprocess.map_su_attempted_2_to_0: true`), log the affected row counts in train/val/test, and cover this with a unit test.
+6. **MAD Outlier Filtering:** Controlled by `preprocess.enable_outlier_removal: true`. Applied on the **training split only**, per 5-class label, across the 32 numeric columns. Threshold is `|x - median| > 10 * 1.4826 * MAD`. Columns with `MAD == 0` are skipped. If removing outliers would drop more than 5% of a class, outlier removal is skipped for that entire class. Reports both **flagged** and **actually removed** rows per class, with an explicit explanation whenever 0 rows are removed.
+7. **Binary Columns:** The 6 binary features (`land`, `logged_in`, `root_shell`, `su_attempted`, `is_host_login`, `is_guest_login`) are kept in `{0, 1}` rather than min-max scaled.
+8. **Encoding, Scaling & Clipping:** `OneHotEncoder(handle_unknown="ignore", sparse_output=False)` on the 3 nominal columns (`protocol_type`, `service`, `flag`) and `MinMaxScaler(feature_range=(0, 1))` on the 32 numeric columns, fit strictly on the post-outlier-filter training split. Transformed numeric features (for train, val, test, and Detect inference) are clipped to `[0, 1]` (`preprocess.clip_to_scaler_range: true`) so values stay compatible with Sigmoid-output autoencoders and BEGAN. The exact count of clipped values (and affected rows) per split is reported in `phase1_summary.json`. Saved preprocessor is reused identically for validation, test, synthetic evaluation, and Detect inference.
+
+## BEGAN (Phase 2)
+9. **Reconstruction Loss `L(v)`:** Mean absolute error (L1) per sample, `mean(|v - D(v)|)`, matching the original Berthelot et al. (2017) BEGAN formulation. Configurable to `mse` in `config.yaml`.
+10. **Batch Size & Minimum Update Steps for Tiny Classes:** Default batch size is `64` (shrunk down to `min_batch_size` or `len(class_data)` for tiny classes like `U2R`). Because a single epoch over ~44 `U2R` rows would otherwise perform only 1–2 gradient updates, training enforces `min_steps_per_epoch: 20` (resampling mini-batches with replacement when needed) and does not early-stop on `M` until at least `min_total_steps: 2000` optimizer updates have completed (capped at `max_epochs: 250`).
+11. **Binary Augmentation Target:** The paper's phrase "35,000 for each class" is ambiguous. Default: train one BEGAN for `Normal` and one BEGAN for `Abnormal` (union of DoS, Probe, R2L, U2R), and add `35,000` synthetic rows for each binary class.
+12. **Multiclass Augmentation Target:** Train BEGANs for rare classes and add `10,000` synthetic rows each for `Probe`, `R2L`, and `U2R`.
+13. **Categorical & Binary Snapping:** After generation, each one-hot group is snapped via `argmax` to a valid one-hot vector, binary columns are thresholded at `0.5` to `{0, 1}`, and numeric columns are clipped to `[0, 1]`.
+
+## Autoencoders (Phase 3)
+14. **Architecture & Fair Isolation:** Same architecture as the BEGAN discriminator (`input -> 80 -> 50 -> 80 -> input`, BatchNorm + ReLU on hidden layers, Sigmoid output). Three isolated variants are trained, all with **MSE** loss and early stopping (`patience=15`, `max_epochs=300`) on **real validation loss only**:
+    - `AE`: real training data only (`DNN-AE`, `CNN-AE`, class-weighted variants).
+    - `G-AE`: real + BEGAN synthetic training data (`G-DNN-AE`, `G-CNN-AE`).
+    - `SMOTE-AE`: real + **input-space SMOTE** training data with the **exact same per-class synthetic counts as BEGAN** (`DNN-AE (SMOTE)`, `CNN-AE (SMOTE)`), with one-hot and binary columns snapped to valid values before training `SMOTE-AE`.
+15. **Frozen Encoder:** Encoder weights are frozen (`requires_grad=False`, `eval()` mode) when extracting the 50-D latent features for classifiers.
+
+## Classifiers & Baselines (Phase 4)
+16. **Classifier Training Schedule:** All neural classifiers use Adam (`lr = 1e-3`), `batch_size = 256`, `max_epochs = 300`, with early stopping and checkpoint selection on **validation loss only** (`patience = 15`).
+17. **Linear SVM Metrics vs Detect Probabilities:** All reported SVM metrics come from **plain `LinearSVC`** (no calibration). A separate `CalibratedClassifierCV(cv=3)` wrapper fitted strictly on the training split is used **solely** to display probability estimates on the Streamlit Detect page and is explicitly labelled as calibrated.
+18. **Decision Tree:** `DecisionTreeClassifier(criterion="entropy")` implements **CART**, not C4.5 (no gain-ratio splitting or C4.5 pruning). Explicitly labelled in code, UI, README, and `REPORT.md`.
+19. **LSTM Sequence Length:** NSL-KDD rows are independent connection records, not a true time series. The LSTM operates on `seq_len = 1` (shape `(batch, 1, features)`), with no encoder, explicitly noted in UI, README, and `REPORT.md`.
+20. **G-LSTM:** LSTM trained on real + BEGAN synthetic unencoded features (`seq_len = 1`).
+21. **Class-Weight Baseline:** Balanced class weights (`sklearn.utils.class_weight.compute_class_weight('balanced')`) applied to cross-entropy loss for `DNN-AE` and `CNN-AE`.
+22. **Model Selection & Seeds:** Evaluated over **5 fixed seeds** (`[42, 123, 2023, 7, 99]`), reporting `mean ± std`. Model selection uses **validation loss only**, never `KDDTest+`. *(Note: the 5 seeds vary classifier initialization, mini-batch shuffling, and SVM/DT randomness while reusing the fixed seed-42 split, BEGAN/SMOTE synthetic pools, and frozen autoencoders so all 17 models compare on identical representations.)* (The paper reports the best of 100 runs on the test set, making its published figures optimistic relative to our protocol.)
+23. **Multi-class FPR:** Reported as macro-average one-vs-rest FPR and per-class FPR in the detailed breakdown, plus overall Attack-vs-Normal FPR for binary.
+24. **Paper Reference Numbers:** Shown only in a separate, labelled reference column. Models are never tuned to match them.
+25. **Resumable Checkpoints & Timing:** CLI saves checkpoints per component/seed under `artifacts/models/` and records wall-clock `train_time_seconds` in run JSONs. Re-running the same command resumes by skipping completed checkpoints unless `--force` is passed.
+
+## Audit & BEGAN Diagnosis Updates (Before Phase 4)
+26. **`worm` Attack Label Mapping:** Standard NSL-KDD / Park et al. Table I puts `worm` (`0` train rows, `2` test rows) in `DoS`. Moving `worm` from `R2L` to `DoS` brings `KDDTest+` to `DoS = 7,460`, `R2L = 2,885`, `Probe = 2,421`, `U2R = 67`, `Normal = 9,711` (total `22,544`; `KDDTrain+` unchanged at `125,973`). Note: Park et al. Table I prints `Normal = 9,710` (sum `22,543`), a 1-row discrepancy vs the standard `KDDTest+` file.
+27. **BEGAN `k` Dynamics & Equilibrium Diagnosis:** Step-level instrumentation verified `max |k_actual - k_expected| = 0.0` at every step. However, with `gamma = 0.5`, sparse tabular `L(x)` drops rapidly (`~0.015–0.02`) while raw continuous `L(G(z))` stays higher (`~0.03–0.04`), so `gamma * L(x) - L(G(z)) < 0` on 65–88% of steps, pinning `k = 0.0`. Once `k = 0`, `L_D = L(x)` ignores fake samples completely.
+28. **BatchNorm Behavior in `D`:** Computing `D(real_batch)` and `D(fake_batch)` in two separate `train()` calls normalizes each batch with its own stats and lets `D(fake_batch)` overwrite `running_mean`/`running_var` last every step. Probes confirmed divergence (e.g., `multiclass/R2L` step 500: `L(x)` `0.1278` train / `0.1630` eval / `0.1815` shared-BN; `bn1` running mean MAE `0.0607` vs fake vs `0.1130` vs real).
+29. **Controlled Ablations (Train/Val Only; Zero `KDDTest+` Usage):**
+    - `BEGAN-default` (`gamma=0.5`, `M < 0.058`): 7 collapsed cat groups, avg cat coverage `0.360`, mean/std abs diff `0.0407 / 0.1224`.
+    - `BEGAN-gamma0.7` (`gamma=0.7`, `M < 0.058`): 4 collapsed cat groups, avg cat coverage `0.551`, mean/std abs diff `0.0368 / 0.1053`.
+    - `BEGAN-gamma1.0` (`gamma=1.0`, `M < 0.058`): **3 collapsed cat groups**, avg cat coverage `0.698`, mean/std abs diff `0.0413 / 0.0928` *(note: `U2R` generated 16 distinct `service` categories vs 4 real — out-of-class category leakage inflated its raw coverage ratio to `1.833`)*.
+    - `BEGAN-fixed6000` (`gamma=0.5`, fixed 6,000 steps): **9 collapsed cat groups**, avg cat coverage `0.324`, `Normal` near-dup frac `0.128`, mean/std abs diff `0.0419 / 0.1178`. Training longer at `gamma=0.5` worsened collapse because `k` stayed at `0.0` for 84–88% of steps.
+30. **Selected `BEGAN-tuned` & Carry-Forward:** Based strictly on train/val diagnostics, **`BEGAN-gamma1.0`** is selected as **`BEGAN-tuned`**, though **no tested variant eliminated categorical collapse completely across all 5 classes**. Both **`BEGAN-default`** (`G-AE_default`) and **`BEGAN-tuned`** (`G-AE_tuned`, multiclass best val MSE `0.000038`, binary `0.000056`) are preserved and will be carried into Phase 4.

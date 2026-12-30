@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ipynb_checkpoints/
+data/
+artifacts/
+NIDS.pdf
+*.pt
+*.pth
+*.joblib
+.DS_Store
+Thumbs.db
