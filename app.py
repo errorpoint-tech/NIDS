@@ -48,7 +48,7 @@ def _load_json(path_str: str) -> dict[str, Any] | None:
 
 
 def _list_saved_runs(runs_dir: Path) -> list[str]:
-    if not runs_dir.exists():
+    if not runs_dir.exists():   
         return []
     out = []
     for child in sorted(runs_dir.iterdir(), reverse=True):
